@@ -488,7 +488,11 @@ app.post('/api/conversations/:id/read', auth, async (req, res) => {
       expiresAt: Number(row.readAt) + 60000
     }));
     const payload = { conversationId: Number(id), messages };
-    io.to(`user:${req.user.id}`).emit('messages:read', payload);
+    // Both sides see the same server-authoritative deadline beneath each message.
+    const participants = await pool.query('SELECT user_id FROM participants WHERE conversation_id = $1', [id]);
+    for (const participant of participants.rows) {
+      io.to(`user:${participant.user_id}`).emit('messages:read', payload);
+    }
     return res.json({ marked: messages.length, deleteAfterMs: 60000, messages });
   } catch (error) {
     console.error('Read/delete messages error:', error);
