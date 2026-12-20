@@ -29,3 +29,11 @@
 .message-row.disintegrating .message-countdown{animation:afterdark-fragment .72s ease-out forwards}
 
 .message-countdown.waiting .countdown-label,.message-countdown.waiting .countdown-value{color:#706879}.message-countdown.waiting .countdown-fill{transform:scaleX(1);opacity:.28}
+
+
+/* Long-press lifespan selector */
+.composer{position:relative}
+.lifespan-menu{position:absolute;right:12px;bottom:calc(100% + 9px);z-index:20;min-width:174px;padding:8px;background:#1b1721;border:1px solid #51445e;border-radius:14px;box-shadow:0 12px 34px #0009;display:grid;gap:3px}
+.lifespan-menu-title{padding:5px 8px 7px;color:#95899f;font-size:9px;letter-spacing:.11em;text-transform:uppercase}
+.lifespan-option{border:0;border-radius:8px;background:transparent;color:#e5ddec;text-align:left;padding:9px 10px;font-size:12px}
+.lifespan-option:hover,.lifespan-option:focus-visible{outline:none;background:#332a3c;color:#fff}
