@@ -181,8 +181,10 @@ async function initializeDatabase() {
       conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
       sender_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       body TEXT NOT NULL,
-      created_at BIGINT NOT NULL
+      created_at BIGINT NOT NULL,
+      read_at BIGINT
     );
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS read_at BIGINT;
     CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages (conversation_id, id);
     CREATE INDEX IF NOT EXISTS idx_participants_user ON participants (user_id);
   `);
@@ -350,6 +352,20 @@ app.post('/api/conversations', auth, async (req, res) => {
       conversationId = Number(existing.rows[0].id);
     }
     await client.query('COMMIT');
+
+    // The recipient does not need to add the sender back. Creating the
+    // conversation adds both users as participants and notifies the recipient.
+    io.to(`user:${other.id}`).emit('conversation:new', {
+      conversation: {
+        id: conversationId,
+        createdAt: Date.now(),
+        user: { id: Number(req.user.id), username: req.user.username },
+        lastMessage: null,
+        lastMessageAt: null,
+        unreadCount: 0
+      }
+    });
+
     return res.status(201).json({ conversation: { id: conversationId, user: publicUser(other) } });
   } catch (error) {
     if (client) await client.query('ROLLBACK').catch(() => {});
@@ -366,7 +382,7 @@ app.get('/api/conversations', auth, async (req, res) => {
       SELECT c.id, c.created_at, u.id AS other_id, u.username AS other_username,
         (SELECT body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_body,
         (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_time,
-        (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.sender_id <> $1) AS unread_count
+        (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.sender_id <> $1 AND m.read_at IS NULL) AS unread_count
       FROM conversations c
       JOIN participants mine ON mine.conversation_id = c.id AND mine.user_id = $1
       JOIN participants theirs ON theirs.conversation_id = c.id AND theirs.user_id <> $1
@@ -393,6 +409,7 @@ app.get('/api/conversations', auth, async (req, res) => {
 app.get('/api/conversations/:id/messages', auth, async (req, res) => {
   const id = validConversationId(req.params.id);
   try {
+    await deleteExpiredMessages();
     if (!id || !(await isParticipant(id, req.user.id))) {
       return res.status(404).json({ error: 'Conversation not found.' });
     }
@@ -413,24 +430,80 @@ app.get('/api/conversations/:id/messages', auth, async (req, res) => {
   }
 });
 
+// Notify both participants that a batch of messages has disappeared.
+async function broadcastDisappeared(conversationId, messageIds) {
+  if (!messageIds.length) return;
+  const participants = await pool.query(
+    'SELECT user_id FROM participants WHERE conversation_id = $1',
+    [conversationId]
+  );
+  const payload = { conversationId: Number(conversationId), messageIds: messageIds.map(Number) };
+  for (const participant of participants.rows) {
+    io.to(`user:${participant.user_id}`).emit('messages:disappear', payload);
+  }
+}
+
+// Delete messages whose 60-second read grace period has expired. This is
+// database-backed, so the deadline survives a Render restart or redeploy.
+let cleanupRunning = false;
+async function deleteExpiredMessages() {
+  if (cleanupRunning) return;
+  cleanupRunning = true;
+  try {
+    const expired = await pool.query(
+      `DELETE FROM messages
+       WHERE read_at IS NOT NULL AND read_at <= $1
+       RETURNING id, conversation_id`,
+      [Date.now() - 60000]
+    );
+    const grouped = new Map();
+    for (const row of expired.rows) {
+      const conversationId = Number(row.conversation_id);
+      if (!grouped.has(conversationId)) grouped.set(conversationId, []);
+      grouped.get(conversationId).push(Number(row.id));
+    }
+    for (const [conversationId, messageIds] of grouped) {
+      await broadcastDisappeared(conversationId, messageIds);
+    }
+  } catch (error) {
+    console.error('Expired-message cleanup error:', error);
+  } finally {
+    cleanupRunning = false;
+  }
+}
+
 app.post('/api/conversations/:id/read', auth, async (req, res) => {
   const id = validConversationId(req.params.id);
+  const immediate = req.body?.immediate === true;
   try {
     if (!id || !(await isParticipant(id, req.user.id))) {
       return res.status(404).json({ error: 'Conversation not found.' });
     }
-    const deleted = await pool.query(
-      'DELETE FROM messages WHERE conversation_id = $1 AND sender_id <> $2 RETURNING id',
-      [id, req.user.id]
-    );
-    const messageIds = deleted.rows.map(row => Number(row.id));
-    if (messageIds.length) {
-      const other = await getOtherParticipant(id, req.user.id);
-      const payload = { conversationId: id, messageIds };
-      io.to(`user:${req.user.id}`).emit('messages:disappear', payload);
-      if (other) io.to(`user:${other.id}`).emit('messages:disappear', payload);
+
+    if (immediate) {
+      // Focusing the reply box is an explicit reply intent: remove incoming
+      // messages immediately, and synchronize that disappearance to both users.
+      const deleted = await pool.query(
+        `DELETE FROM messages
+         WHERE conversation_id = $1 AND sender_id <> $2
+         RETURNING id`,
+        [id, req.user.id]
+      );
+      const messageIds = deleted.rows.map(row => Number(row.id));
+      await broadcastDisappeared(id, messageIds);
+      return res.json({ removed: messageIds.length, immediate: true });
     }
-    return res.json({ removed: messageIds.length });
+
+    // Opening/reading a conversation starts the 60-second grace period once.
+    const marked = await pool.query(
+      `UPDATE messages
+       SET read_at = COALESCE(read_at, $3)
+       WHERE conversation_id = $1 AND sender_id <> $2 AND read_at IS NULL
+       RETURNING id`,
+      [id, req.user.id, Date.now()]
+    );
+
+    return res.json({ marked: marked.rowCount, deleteAfterMs: 60000 });
   } catch (error) {
     console.error('Read/delete messages error:', error);
     return res.status(500).json({ error: 'Could not mark messages as read.' });
@@ -511,6 +584,9 @@ app.use((error, _req, res, _next) => {
 
 async function start() {
   await initializeDatabase();
+  await deleteExpiredMessages();
+  const messageCleanupTimer = setInterval(deleteExpiredMessages, 5000);
+  messageCleanupTimer.unref();
   server.listen(PORT, () => {
     console.log(`Afterdark API listening on port ${PORT}`);
     console.log('Allowed frontend origins:', configuredOrigins);
