@@ -454,7 +454,7 @@ async function deleteExpiredMessages() {
       `DELETE FROM messages
        WHERE read_at IS NOT NULL AND read_at <= $1
        RETURNING id, conversation_id`,
-      [Date.now() - 60000]
+      [Date.now() - 15000]
     );
     const grouped = new Map();
     for (const row of expired.rows) {
