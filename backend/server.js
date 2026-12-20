@@ -182,9 +182,11 @@ async function initializeDatabase() {
       sender_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       body TEXT NOT NULL,
       created_at BIGINT NOT NULL,
-      read_at BIGINT
+      read_at BIGINT,
+      lifespan_seconds INTEGER NOT NULL DEFAULT 30
     );
     ALTER TABLE messages ADD COLUMN IF NOT EXISTS read_at BIGINT;
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS lifespan_seconds INTEGER NOT NULL DEFAULT 30;
     CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages (conversation_id, id);
     CREATE INDEX IF NOT EXISTS idx_participants_user ON participants (user_id);
   `);
@@ -401,7 +403,7 @@ app.get('/api/conversations/:id/messages', auth, async (req, res) => {
     }
     const result = await pool.query(
       `SELECT id, conversation_id AS "conversationId", sender_id AS "senderId", body,
-              created_at AS "createdAt", read_at AS "readAt"
+              created_at AS "createdAt", read_at AS "readAt", lifespan_seconds AS "lifespanSeconds"
        FROM messages WHERE conversation_id = $1 ORDER BY id ASC`, [id]
     );
     return res.json({ messages: result.rows.map(row => ({
@@ -410,7 +412,8 @@ app.get('/api/conversations/:id/messages', auth, async (req, res) => {
       senderId: Number(row.senderId),
       body: row.body,
       createdAt: Number(row.createdAt),
-      expiresAt: row.readAt == null ? null : Number(row.readAt) + 60000
+      lifespanSeconds: Number(row.lifespanSeconds || 30),
+      expiresAt: row.readAt == null ? null : Number(row.readAt) + Number(row.lifespanSeconds || 30) * 1000
     })) });
   } catch (error) {
     console.error('Load messages error:', error);
@@ -431,8 +434,8 @@ async function broadcastDisappeared(conversationId, messageIds) {
   }
 }
 
-// Delete messages whose 60-second read grace period has expired. This is
-// database-backed, so the deadline survives a Render restart or redeploy.
+// Delete messages when their individually selected read lifespan has expired.
+// The deadline is database-backed and survives a Render restart or redeploy.
 let cleanupRunning = false;
 async function deleteExpiredMessages() {
   if (cleanupRunning) return;
@@ -440,9 +443,10 @@ async function deleteExpiredMessages() {
   try {
     const expired = await pool.query(
       `DELETE FROM messages
-       WHERE read_at IS NOT NULL AND read_at <= $1
+       WHERE read_at IS NOT NULL
+         AND read_at + (lifespan_seconds * 1000) <= $1
        RETURNING id, conversation_id`,
-      [Date.now() - 60000]
+      [Date.now()]
     );
     const grouped = new Map();
     for (const row of expired.rows) {
@@ -467,7 +471,7 @@ app.post('/api/conversations/:id/read', auth, async (req, res) => {
       return res.status(404).json({ error: 'Conversation not found.' });
     }
 
-    // Opening a conversation starts the 60-second grace period once.
+    // Opening a conversation starts each message’s selected lifespan once.
     await pool.query(
       `UPDATE messages
        SET read_at = COALESCE(read_at, $3)
@@ -478,14 +482,15 @@ app.post('/api/conversations/:id/read', auth, async (req, res) => {
     // Return the original server-side expiry deadline for every incoming message
     // already marked as read. Reopening or refreshing never resets the timer.
     const deadlines = await pool.query(
-      `SELECT id, read_at AS "readAt"
+      `SELECT id, read_at AS "readAt", lifespan_seconds AS "lifespanSeconds"
        FROM messages
        WHERE conversation_id = $1 AND sender_id <> $2 AND read_at IS NOT NULL`,
       [id, req.user.id]
     );
     const messages = deadlines.rows.map(row => ({
       id: Number(row.id),
-      expiresAt: Number(row.readAt) + 60000
+      lifespanSeconds: Number(row.lifespanSeconds || 30),
+      expiresAt: Number(row.readAt) + Number(row.lifespanSeconds || 30) * 1000
     }));
     const payload = { conversationId: Number(id), messages };
     // Both sides see the same server-authoritative deadline beneath each message.
@@ -493,7 +498,7 @@ app.post('/api/conversations/:id/read', auth, async (req, res) => {
     for (const participant of participants.rows) {
       io.to(`user:${participant.user_id}`).emit('messages:read', payload);
     }
-    return res.json({ marked: messages.length, deleteAfterMs: 60000, messages });
+    return res.json({ marked: messages.length, messages });
   } catch (error) {
     console.error('Read/delete messages error:', error);
     return res.status(500).json({ error: 'Could not mark messages as read.' });
@@ -526,14 +531,16 @@ io.on('connection', socket => {
     try {
       const conversationId = validConversationId(payload && payload.conversationId);
       const body = String(payload && payload.body || '').trim();
-      if (!conversationId || !body || body.length > 2000 || !(await isParticipant(conversationId, user.id))) {
+      const allowedLifespans = new Set([10, 15, 30, 45, 60]);
+      const lifespanSeconds = Number((payload && payload.lifespanSeconds) ?? 30);
+      if (!conversationId || !body || body.length > 2000 || !allowedLifespans.has(lifespanSeconds) || !(await isParticipant(conversationId, user.id))) {
         return ack({ ok: false, error: 'Message could not be sent.' });
       }
       const inserted = await pool.query(
-        `INSERT INTO messages (conversation_id, sender_id, body, created_at)
-         VALUES ($1, $2, $3, $4)
-         RETURNING id, conversation_id, sender_id, body, created_at`,
-        [conversationId, user.id, body, Date.now()]
+        `INSERT INTO messages (conversation_id, sender_id, body, created_at, lifespan_seconds)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, conversation_id, sender_id, body, created_at, lifespan_seconds`,
+        [conversationId, user.id, body, Date.now(), lifespanSeconds]
       );
       const row = inserted.rows[0];
       const message = {
@@ -541,7 +548,9 @@ io.on('connection', socket => {
         conversationId: Number(row.conversation_id),
         senderId: Number(row.sender_id),
         body: row.body,
-        createdAt: Number(row.created_at)
+        createdAt: Number(row.created_at),
+        lifespanSeconds: Number(row.lifespan_seconds || 30),
+        expiresAt: null
       };
       const recipient = await getOtherParticipant(conversationId, user.id);
       io.to(room).emit('message:new', message);
