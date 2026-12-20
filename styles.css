@@ -17,3 +17,13 @@
 @keyframes afterdark-dust-a{0%{opacity:0;transform:translate(0,0) scale(.7)}25%{opacity:.85}100%{opacity:0;transform:translate(-13px,-17px) scale(1.35)}}
 @keyframes afterdark-dust-b{0%{opacity:0;transform:translate(0,0) scale(.7)}30%{opacity:.65}100%{opacity:0;transform:translate(17px,-11px) scale(1.5)}}
 @media(prefers-reduced-motion:reduce){.message-row.disintegrating,.message-row.disintegrating .bubble,.message-row.disintegrating .message-meta,.message-row.disintegrating::before,.message-row.disintegrating::after{animation-duration:.01ms}}
+
+
+/* Per-message read countdown, driven by the server's original expiry timestamp. */
+.message-countdown{width:min(190px,100%);padding:3px 4px 1px;color:#8f879b;font-size:9px;letter-spacing:.02em}
+.countdown-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px}
+.countdown-label{color:#898194}
+.countdown-value{font-variant-numeric:tabular-nums;color:#bba5d0;min-width:22px;text-align:right}
+.countdown-track{height:2px;width:100%;overflow:hidden;border-radius:10px;background:#393141}
+.countdown-fill{height:100%;width:100%;transform-origin:left center;border-radius:10px;background:linear-gradient(90deg,#77608e,#b79acb);transition:transform .2s linear}
+.message-row.disintegrating .message-countdown{animation:afterdark-fragment .72s ease-out forwards}
