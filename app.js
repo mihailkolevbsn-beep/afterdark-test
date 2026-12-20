@@ -25,14 +25,14 @@
   function renderMessages(messages) { $('messages').innerHTML = messages.length ? messages.map(messageHTML).join('') : '<div class="empty">No messages yet.</div>'; $('messages').scrollTop = $('messages').scrollHeight; }
   function messageHTML(m) {
     const mine = m.senderId === state.user.id;
-    const countdown = !mine && m.expiresAt ? `<div class="message-countdown" data-expires-at="${Number(m.expiresAt)}"><div class="countdown-top"><span class="countdown-label">60s remaining</span><span class="countdown-value">60s</span></div><div class="countdown-track"><div class="countdown-fill"></div></div></div>` : '';
+    const countdown = m.expiresAt ? `<div class="message-countdown" data-expires-at="${Number(m.expiresAt)}"><div class="countdown-top"><span class="countdown-label">60s remaining</span><span class="countdown-value">60s</span></div><div class="countdown-track"><div class="countdown-fill"></div></div></div>` : `<div class="message-countdown waiting"><div class="countdown-top"><span class="countdown-label">${mine ? 'Waiting for recipient' : 'Starting timer…'}</span><span class="countdown-value">—</span></div><div class="countdown-track"><div class="countdown-fill"></div></div></div>`;
     return `<div class="message-row ${mine ? 'mine' : ''}" data-message-id="${m.id}"><div class="bubble">${escapeHTML(m.body)}</div><div class="message-meta">${timeLabel(m.createdAt)}</div>${countdown}</div>`;
   }
   function appendMessage(m) { if (document.querySelector(`[data-message-id="${m.id}"]`)) return; const empty = $('messages').querySelector('.empty'); if (empty) empty.remove(); $('messages').insertAdjacentHTML('beforeend', messageHTML(m)); $('messages').scrollTop = $('messages').scrollHeight; }
   function applyMessageDeadlines(messages) {
     for (const message of messages || []) {
       const row = document.querySelector(`[data-message-id="${Number(message.id)}"]`);
-      if (!row || row.classList.contains('mine')) continue;
+      if (!row) continue;
       let timer = row.querySelector('.message-countdown');
       if (!timer) {
         timer = document.createElement('div');
@@ -40,6 +40,7 @@
         timer.innerHTML = '<div class="countdown-top"><span class="countdown-label">60s remaining</span><span class="countdown-value">60s</span></div><div class="countdown-track"><div class="countdown-fill"></div></div>';
         row.appendChild(timer);
       }
+      timer.classList.remove('waiting');
       timer.dataset.expiresAt = String(Number(message.expiresAt));
       updateCountdown(timer);
     }
@@ -76,7 +77,7 @@
   function scheduleRead() {
     clearTimeout(state.readTimer);
     if (!state.currentId || document.hidden) return;
-    state.readTimer = setTimeout(() => markConversationRead(), 2200);
+    state.readTimer = setTimeout(() => markConversationRead(), 150);
   }
   function sendMessage() { const body = $('messageInput').value.trim(); if (!body || !state.currentId || !state.socket?.connected) { if (body && !state.socket?.connected) toast('Reconnecting. Message not sent.'); return; } $('sendBtn').disabled = true; state.socket.emit('message:send', {conversationId:state.currentId,body}, result => { $('sendBtn').disabled = false; if (!result?.ok) { toast(result?.error || 'Message not sent.'); return; } $('messageInput').value = ''; $('messageInput').style.height = '42px'; }); }
   async function createConversation(event) { event.preventDefault(); $('newError').textContent = ''; const inviteCode = $('contactHandle').value.trim().toUpperCase(); try { const result = await api('/conversations', { method:'POST', body:JSON.stringify({inviteCode}) }); $('contactHandle').value = ''; await loadConversations(); await openConversation(result.conversation.id); } catch (e) { $('newError').textContent = e.message; } }
