@@ -352,20 +352,6 @@ app.post('/api/conversations', auth, async (req, res) => {
       conversationId = Number(existing.rows[0].id);
     }
     await client.query('COMMIT');
-
-    // The recipient does not need to add the sender back. Creating the
-    // conversation adds both users as participants and notifies the recipient.
-    io.to(`user:${other.id}`).emit('conversation:new', {
-      conversation: {
-        id: conversationId,
-        createdAt: Date.now(),
-        user: { id: Number(req.user.id), username: req.user.username },
-        lastMessage: null,
-        lastMessageAt: null,
-        unreadCount: 0
-      }
-    });
-
     return res.status(201).json({ conversation: { id: conversationId, user: publicUser(other) } });
   } catch (error) {
     if (client) await client.query('ROLLBACK').catch(() => {});
@@ -414,15 +400,17 @@ app.get('/api/conversations/:id/messages', auth, async (req, res) => {
       return res.status(404).json({ error: 'Conversation not found.' });
     }
     const result = await pool.query(
-      `SELECT id, conversation_id AS "conversationId", sender_id AS "senderId", body, created_at AS "createdAt"
+      `SELECT id, conversation_id AS "conversationId", sender_id AS "senderId", body,
+              created_at AS "createdAt", read_at AS "readAt"
        FROM messages WHERE conversation_id = $1 ORDER BY id ASC`, [id]
     );
     return res.json({ messages: result.rows.map(row => ({
-      ...row,
       id: Number(row.id),
       conversationId: Number(row.conversationId),
       senderId: Number(row.senderId),
-      createdAt: Number(row.createdAt)
+      body: row.body,
+      createdAt: Number(row.createdAt),
+      expiresAt: row.readAt == null ? null : Number(row.readAt) + 60000
     })) });
   } catch (error) {
     console.error('Load messages error:', error);
@@ -454,7 +442,7 @@ async function deleteExpiredMessages() {
       `DELETE FROM messages
        WHERE read_at IS NOT NULL AND read_at <= $1
        RETURNING id, conversation_id`,
-      [Date.now() - 15000]
+      [Date.now() - 60000]
     );
     const grouped = new Map();
     for (const row of expired.rows) {
@@ -474,36 +462,34 @@ async function deleteExpiredMessages() {
 
 app.post('/api/conversations/:id/read', auth, async (req, res) => {
   const id = validConversationId(req.params.id);
-  const immediate = req.body?.immediate === true;
   try {
     if (!id || !(await isParticipant(id, req.user.id))) {
       return res.status(404).json({ error: 'Conversation not found.' });
     }
 
-    if (immediate) {
-      // Focusing the reply box is an explicit reply intent: remove incoming
-      // messages immediately, and synchronize that disappearance to both users.
-      const deleted = await pool.query(
-        `DELETE FROM messages
-         WHERE conversation_id = $1 AND sender_id <> $2
-         RETURNING id`,
-        [id, req.user.id]
-      );
-      const messageIds = deleted.rows.map(row => Number(row.id));
-      await broadcastDisappeared(id, messageIds);
-      return res.json({ removed: messageIds.length, immediate: true });
-    }
-
-    // Opening/reading a conversation starts the 60-second grace period once.
-    const marked = await pool.query(
+    // Opening a conversation starts the 60-second grace period once.
+    await pool.query(
       `UPDATE messages
        SET read_at = COALESCE(read_at, $3)
-       WHERE conversation_id = $1 AND sender_id <> $2 AND read_at IS NULL
-       RETURNING id`,
+       WHERE conversation_id = $1 AND sender_id <> $2 AND read_at IS NULL`,
       [id, req.user.id, Date.now()]
     );
 
-    return res.json({ marked: marked.rowCount, deleteAfterMs: 60000 });
+    // Return the original server-side expiry deadline for every incoming message
+    // already marked as read. Reopening or refreshing never resets the timer.
+    const deadlines = await pool.query(
+      `SELECT id, read_at AS "readAt"
+       FROM messages
+       WHERE conversation_id = $1 AND sender_id <> $2 AND read_at IS NOT NULL`,
+      [id, req.user.id]
+    );
+    const messages = deadlines.rows.map(row => ({
+      id: Number(row.id),
+      expiresAt: Number(row.readAt) + 60000
+    }));
+    const payload = { conversationId: Number(id), messages };
+    io.to(`user:${req.user.id}`).emit('messages:read', payload);
+    return res.json({ marked: messages.length, deleteAfterMs: 60000, messages });
   } catch (error) {
     console.error('Read/delete messages error:', error);
     return res.status(500).json({ error: 'Could not mark messages as read.' });
