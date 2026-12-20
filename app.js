@@ -1,7 +1,7 @@
 (() => {
   const API_BASE = window.AFTERDARK_API || '';
   const $ = id => document.getElementById(id);
-  const state = { token: localStorage.getItem('afterdark-token'), user: null, socket: null, conversations: [], currentId: null, currentUser: null, readTimer: null, toastTimer: null, authMode: 'login', pressTimer: null, longPressOpened: false, pointerDown: false };
+  const state = { token: localStorage.getItem('afterdark-token'), user: null, socket: null, conversations: [], currentId: null, currentUser: null, readTimer: null, toastTimer: null, authMode: 'login' };
   const api = async (path, options = {}) => {
     const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
     if (state.token) headers.Authorization = `Bearer ${state.token}`;
@@ -83,33 +83,21 @@
     if (!state.currentId || document.hidden) return;
     state.readTimer = setTimeout(() => markConversationRead(), 150);
   }
-  function sendMessage(lifespanSeconds = 30) { const body = $('messageInput').value.trim(); if (!body || !state.currentId || !state.socket?.connected) { if (body && !state.socket?.connected) toast('Reconnecting. Message not sent.'); return; } $('sendBtn').disabled = true; state.socket.emit('message:send', {conversationId:state.currentId,body,lifespanSeconds}, result => { $('sendBtn').disabled = false; if (!result?.ok) { toast(result?.error || 'Message not sent.'); return; } $('messageInput').value = ''; $('messageInput').style.height = '42px'; }); }
+  function sendMessage(lifespanSeconds) { const body = $('messageInput').value.trim(); if (!body || !state.currentId || !state.socket?.connected) { if (body && !state.socket?.connected) toast('Reconnecting. Message not sent.'); return; } $('sendBtn').disabled = true; state.socket.emit('message:send', {conversationId:state.currentId,body,lifespanSeconds}, result => { $('sendBtn').disabled = false; if (!result?.ok) { toast(result?.error || 'Message not sent.'); return; } $('messageInput').value = ''; $('messageInput').style.height = '42px'; }); }
   function closeLifespanMenu() { const menu = $('lifespanMenu'); if (menu) menu.remove(); }
   function showLifespanMenu() {
     closeLifespanMenu();
     const menu = document.createElement('div');
     menu.id = 'lifespanMenu'; menu.className = 'lifespan-menu';
     menu.setAttribute('role','menu'); menu.setAttribute('aria-label','Message lifespan');
-    menu.innerHTML = '<div class="lifespan-menu-title">Disappear after read</div>' + [10,15,45,60].map(seconds => `<button type="button" class="lifespan-option" data-seconds="${seconds}" role="menuitem">${seconds} seconds</button>`).join('');
+    menu.innerHTML = '<div class="lifespan-menu-title">Disappear after read</div>' + [5,10,15,30,45,60].map(seconds => `<button type="button" class="lifespan-option" data-seconds="${seconds}" role="menuitem">${seconds} seconds</button>`).join('');
     $('sendBtn').parentElement.appendChild(menu);
     menu.querySelectorAll('.lifespan-option').forEach(option => option.addEventListener('click', () => { const seconds = Number(option.dataset.seconds); closeLifespanMenu(); sendMessage(seconds); }));
   }
-  function startSendPress(event) {
-    if (event.button !== undefined && event.button !== 0) return;
-    state.pointerDown = true; state.longPressOpened = false;
-    clearTimeout(state.pressTimer);
-    state.pressTimer = setTimeout(() => { if (!state.pointerDown) return; state.longPressOpened = true; showLifespanMenu(); }, 500);
-  }
-  function endSendPress() {
-    if (!state.pointerDown) return;
-    state.pointerDown = false; clearTimeout(state.pressTimer);
-    if (!state.longPressOpened) sendMessage(30);
-  }
-  function cancelSendPress() { state.pointerDown = false; clearTimeout(state.pressTimer); }
-  function keyboardSend(event) { if (event.detail === 0) { event.preventDefault(); sendMessage(30); } }
+  function toggleLifespanMenu() { if ($('lifespanMenu')) closeLifespanMenu(); else showLifespanMenu(); }
   async function createConversation(event) { event.preventDefault(); $('newError').textContent = ''; const inviteCode = $('contactHandle').value.trim().toUpperCase(); try { const result = await api('/conversations', { method:'POST', body:JSON.stringify({inviteCode}) }); $('contactHandle').value = ''; await loadConversations(); await openConversation(result.conversation.id); } catch (e) { $('newError').textContent = e.message; } }
   function signOut(showMessage = true) { clearTimeout(state.readTimer); if (state.socket) state.socket.disconnect(); state.socket = null; state.token = null; state.user = null; state.currentId = null; state.currentUser = null; state.conversations = []; localStorage.removeItem('afterdark-token'); $('topActions').hidden = true; $('bottomNav').hidden = true; showView('authView'); authMode('login'); if (showMessage) toast('Signed out.'); }
-  $('copyInvite').addEventListener('click', async () => { const code = state.user?.inviteCode; if (!code) return; try { await navigator.clipboard.writeText(code); toast('Invitation ID copied.'); } catch { toast('Could not access clipboard.'); } }); $('authForm').addEventListener('submit', submitAuth); $('authSwitch').addEventListener('click', () => authMode(state.authMode === 'login' ? 'register' : 'login')); $('newTop').addEventListener('click', () => { $('newError').textContent = ''; $('contactHandle').value = ''; showView('newView'); $('contactHandle').focus(); }); $('logoutTop').addEventListener('click', () => signOut()); $('settingsLogout').addEventListener('click', () => signOut()); $('backBtn').addEventListener('click', () => { clearTimeout(state.readTimer); state.currentId = null; state.currentUser = null; showView('inboxView'); loadConversations(); }); $('sendBtn').addEventListener('pointerdown', startSendPress); $('sendBtn').addEventListener('pointerup', endSendPress); $('sendBtn').addEventListener('pointerleave', cancelSendPress); $('sendBtn').addEventListener('pointercancel', cancelSendPress); $('sendBtn').addEventListener('click', keyboardSend); document.addEventListener('pointerdown', event => { if (!event.target.closest('#lifespanMenu') && !event.target.closest('#sendBtn')) closeLifespanMenu(); }); $('messageInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } }); $('messageInput').addEventListener('input', e => { e.target.style.height = '42px'; e.target.style.height = `${Math.min(e.target.scrollHeight,110)}px`; }); $('search').addEventListener('input', renderConversations); $('newForm').addEventListener('submit', createConversation); document.querySelectorAll('.nav-btn').forEach(button => button.addEventListener('click', () => showView(button.dataset.view))); document.addEventListener('visibilitychange', () => { if (!document.hidden && state.currentId) scheduleRead(); });
+  $('copyInvite').addEventListener('click', async () => { const code = state.user?.inviteCode; if (!code) return; try { await navigator.clipboard.writeText(code); toast('Invitation ID copied.'); } catch { toast('Could not access clipboard.'); } }); $('authForm').addEventListener('submit', submitAuth); $('authSwitch').addEventListener('click', () => authMode(state.authMode === 'login' ? 'register' : 'login')); $('newTop').addEventListener('click', () => { $('newError').textContent = ''; $('contactHandle').value = ''; showView('newView'); $('contactHandle').focus(); }); $('logoutTop').addEventListener('click', () => signOut()); $('settingsLogout').addEventListener('click', () => signOut()); $('backBtn').addEventListener('click', () => { clearTimeout(state.readTimer); state.currentId = null; state.currentUser = null; showView('inboxView'); loadConversations(); }); $('sendBtn').addEventListener('click', toggleLifespanMenu); document.addEventListener('pointerdown', event => { if (!event.target.closest('#lifespanMenu') && !event.target.closest('#sendBtn')) closeLifespanMenu(); }); document.addEventListener('keydown', event => { if (event.key === 'Escape') closeLifespanMenu(); }); $('messageInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); toggleLifespanMenu(); } }); $('messageInput').addEventListener('input', e => { e.target.style.height = '42px'; e.target.style.height = `${Math.min(e.target.scrollHeight,110)}px`; }); $('search').addEventListener('input', renderConversations); $('newForm').addEventListener('submit', createConversation); document.querySelectorAll('.nav-btn').forEach(button => button.addEventListener('click', () => showView(button.dataset.view))); document.addEventListener('visibilitychange', () => { if (!document.hidden && state.currentId) scheduleRead(); });
   async function boot() { if (!state.token) { showView('authView'); return; } try { const result = await api('/me'); state.user = result.user; await enterApp(); } catch { signOut(false); } }
   state.countdownInterval = setInterval(updateCountdowns, 250);
   boot();

@@ -531,8 +531,8 @@ io.on('connection', socket => {
     try {
       const conversationId = validConversationId(payload && payload.conversationId);
       const body = String(payload && payload.body || '').trim();
-      const allowedLifespans = new Set([10, 15, 30, 45, 60]);
-      const lifespanSeconds = Number((payload && payload.lifespanSeconds) ?? 30);
+      const allowedLifespans = new Set([5, 10, 15, 30, 45, 60]);
+      const lifespanSeconds = Number(payload && payload.lifespanSeconds);
       if (!conversationId || !body || body.length > 2000 || !allowedLifespans.has(lifespanSeconds) || !(await isParticipant(conversationId, user.id))) {
         return ack({ ok: false, error: 'Message could not be sent.' });
       }
