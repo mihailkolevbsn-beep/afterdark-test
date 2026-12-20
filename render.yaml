@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: afterdark-api
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.16.0
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: CLIENT_ORIGIN
+        value: https://afterdark-web.onrender.com
+
+  - type: static
+    name: afterdark-web
+    buildCommand: echo "Publishing Afterdark frontend"
+    staticPublishPath: ./docs
