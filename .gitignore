@@ -1,0 +1,19 @@
+node_modules/
+.env
+*.log
+.DS_Store
+
+# App build output
+mobile/www/
+desktop/www/
+desktop/dist/
+
+# Signing files and Firebase config: these belong in GitHub secrets, not in this public repository
+*.jks
+*.keystore
+*.p8
+*.p12
+*.mobileprovision
+google-services.json
+GoogleService-Info.plist
+*service-account*.json

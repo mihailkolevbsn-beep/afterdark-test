@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 500"><defs>
+<radialGradient id="g" cx=".5" cy=".6" r=".75"><stop offset="0" stop-color="#3a2c4a"/><stop offset=".55" stop-color="#17131e"/><stop offset="1" stop-color="#0b0a10"/></radialGradient>
+<linearGradient id="m" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d9cbe8"/><stop offset="1" stop-color="#8f78ab"/></linearGradient></defs>
+<rect width="1024" height="500" fill="url(#g)"/><g transform="translate(512 205)"><circle r="84" fill="none" stroke="url(#m)" stroke-width="11"/><path d="M-84 0A84 84 0 0 0 84 0Z" fill="url(#m)"/></g>
+<text x="521" y="392" text-anchor="middle" font-family="Inter,Helvetica,Arial,sans-serif" font-size="44" font-weight="600" letter-spacing="18" fill="#e9e5ef">AFTERDARK</text></svg>

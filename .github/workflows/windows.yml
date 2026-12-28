@@ -1,0 +1,50 @@
+name: Windows app
+on:
+  workflow_dispatch:
+    inputs:
+      store:
+        description: Build the package for the Microsoft Store
+        type: boolean
+        default: false
+  # Checks that the app still builds before a change is merged.
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install
+        working-directory: desktop
+        run: npm ci
+      - name: Build the installer
+        if: ${{ !inputs.store }}
+        working-directory: desktop
+        run: npm run installer
+      - name: Build the Microsoft Store package
+        if: ${{ inputs.store }}
+        shell: bash
+        env:
+          MS_IDENTITY_NAME: ${{ vars.MS_IDENTITY_NAME }}
+          MS_PUBLISHER: ${{ vars.MS_PUBLISHER }}
+          MS_PUBLISHER_DISPLAY_NAME: ${{ vars.MS_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          node scripts/check-release.mjs
+          if [ -z "$MS_IDENTITY_NAME" ] || [ -z "$MS_PUBLISHER" ] || [ -z "$MS_PUBLISHER_DISPLAY_NAME" ]; then
+            echo "::error::Add the Microsoft Store variables described in RELEASE.md first."
+            exit 1
+          fi
+          cd desktop
+          npm run store
+      - uses: actions/upload-artifact@v7
+        with:
+          name: afterdark-windows
+          if-no-files-found: error
+          path: |
+            desktop/dist/*.exe
+            desktop/dist/*.appx
