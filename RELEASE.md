@@ -14,9 +14,9 @@ Do the steps in this order. The apps can't sign in until step 1 is live.
 
 Read `privacy.html`, `terms.html`, `support.html` and `delete-account.html`. They are a starting point, not legal advice. They say that:
 
-- Afterdark is run by an independent developer, reachable at support.afterdark.app@gmail.com. EU privacy law generally expects the operator to be named, so get advice on this before a public launch.
+- The operator is named in the privacy policy, because EU law (GDPR, Article 13) requires it. The other pages only give support.afterdark.app@gmail.com.
 - Users must be at least 18.
-- Reports are reviewed within 48 hours. Apple has told developers of similar apps to act within 24 hours, so aim for that.
+- Reports are reviewed within 24 hours, which is what Apple expects.
 
 **App ID:** `com.mk.afterdark` can't be changed after the first store upload. To use another one, change it now in `mobile/capacitor.config.json`, `mobile/android/app/build.gradle` (twice), the folder and first line of `MainActivity.java`, `mobile/ios/App/App.xcodeproj/project.pbxproj` (twice), `desktop/electron-builder.cjs` and `desktop/main.js`.
 
