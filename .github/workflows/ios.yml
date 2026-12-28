@@ -6,6 +6,8 @@ on:
         description: Sign the app and upload it to App Store Connect (TestFlight)
         type: boolean
         default: false
+  # Checks that the app still builds before a change is merged.
+  pull_request:
 permissions:
   contents: read
 jobs:
