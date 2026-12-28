@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Afterdark</string>
+    <string name="title_activity_main">Afterdark</string>
+    <string name="package_name">com.mk.afterdark</string>
+    <string name="custom_url_scheme">com.mk.afterdark</string>
+</resources>

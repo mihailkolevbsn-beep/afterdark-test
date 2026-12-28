@@ -11,6 +11,14 @@ A two-person real-time messaging application with username/password accounts, sh
 
 SQLite and `better-sqlite3` have been removed. This avoids native Node module compilation failures on Render and avoids relying on Render's ephemeral local filesystem for account storage.
 
+## Android, iPhone and Windows apps
+
+- `mobile/` holds the Android and iPhone apps (Capacitor).
+- `desktop/` holds the Windows app (Electron).
+- `scripts/build-web.mjs` copies the website's files into each app, so there is one interface to maintain.
+
+See [RELEASE.md](RELEASE.md) to build and publish them.
+
 ## Requirements
 
 - Node.js 22.x for local development and Render.

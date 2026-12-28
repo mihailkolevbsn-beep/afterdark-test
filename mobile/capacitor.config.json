@@ -1,0 +1,14 @@
+{
+  "appId": "com.mk.afterdark",
+  "appName": "Afterdark",
+  "webDir": "www",
+  "backgroundColor": "#0b0a10",
+  "loggingBehavior": "debug",
+  "zoomEnabled": false,
+  "server": { "androidScheme": "https" },
+  "plugins": {
+    "SystemBars": { "style": "DARK", "initialViewportFitValueHint": "cover" },
+    "Keyboard": { "resize": "native", "style": "DARK" },
+    "FirebaseMessaging": { "presentationOptions": [] }
+  }
+}

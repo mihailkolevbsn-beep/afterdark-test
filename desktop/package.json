@@ -1,0 +1,19 @@
+{
+  "name": "afterdark-desktop",
+  "productName": "Afterdark",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Afterdark for Windows",
+  "author": "Afterdark",
+  "main": "main.js",
+  "scripts": {
+    "build:web": "node ../scripts/build-web.mjs desktop",
+    "start": "npm run build:web && electron .",
+    "installer": "npm run build:web && electron-builder --win nsis --publish never",
+    "store": "npm run build:web && electron-builder --win appx --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  }
+}

@@ -10,6 +10,8 @@ const jwt = require('jsonwebtoken');
 const rateLimit = require('express-rate-limit');
 const { Pool, types } = require('pg');
 const { Server } = require('socket.io');
+const { createPush } = require('./push');
+const { isSensitive } = require('./filter');
 
 // BIGINT IDs and millisecond timestamps are safely represented as JS numbers here.
 types.setTypeParser(20, value => Number(value));
@@ -42,8 +44,13 @@ if (isProduction && configuredOrigins.length === 0) {
   process.exit(1);
 }
 
+// The installed apps load their screens from these fixed local addresses. Requests
+// are still authenticated by token, exactly like requests from the website.
+const appOrigins = new Set(['https://localhost', 'capacitor://localhost', 'app://afterdark']);
+
 function isOriginAllowed(origin) {
   if (!origin) return true; // CLI and server-to-server requests may omit Origin.
+  if (appOrigins.has(origin)) return true;
   const normalized = normalizeOrigin(origin);
   if (!normalized) return false;
   if (!isProduction && configuredOrigins.length === 0) return true;
@@ -58,6 +65,7 @@ const pool = new Pool({
   connectionTimeoutMillis: 10000
 });
 pool.on('error', error => console.error('Unexpected PostgreSQL pool error:', error));
+const push = createPush({ pool, serviceAccount: process.env.FIREBASE_SERVICE_ACCOUNT });
 
 const app = express();
 app.disable('x-powered-by');
@@ -97,6 +105,12 @@ app.use('/api/auth', rateLimit({
   standardHeaders: true,
   legacyHeaders: false
 }));
+app.use(['/api/account', '/api/reports'], rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false
+}));
 
 const inviteAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 function makeInviteCode() {
@@ -124,7 +138,7 @@ async function auth(req, res, next) {
     if (!token) return res.status(401).json({ error: 'Please sign in again.' });
     const payload = jwt.verify(token, JWT_SECRET);
     const result = await pool.query(
-      'SELECT id, username, invite_code FROM users WHERE id = $1', [Number(payload.sub)]
+      'SELECT id, username, invite_code FROM users WHERE id = $1 AND suspended_at IS NULL', [Number(payload.sub)]
     );
     if (!result.rowCount) return res.status(401).json({ error: 'Please sign in again.' });
     req.user = result.rows[0];
@@ -152,6 +166,36 @@ async function getOtherParticipant(conversationId, userId) {
     [conversationId, userId]
   );
   return result.rows[0] || null;
+}
+
+// True when either person has blocked the other.
+async function isBlockedBetween(userA, userB, db = pool) {
+  const result = await db.query(
+    `SELECT 1 FROM blocks WHERE (blocker_id = $1 AND blocked_id = $2)
+        OR (blocker_id = $2 AND blocked_id = $1)`,
+    [userA, userB]
+  );
+  return result.rowCount > 0;
+}
+async function isActiveUser(userId) {
+  const result = await pool.query('SELECT 1 FROM users WHERE id = $1 AND suspended_at IS NULL', [userId]);
+  return result.rowCount > 0;
+}
+// Online status is only shared with people the user already has a conversation with.
+async function broadcastPresence(user, online) {
+  const contacts = await pool.query(
+    `SELECT DISTINCT theirs.user_id FROM participants mine
+     JOIN participants theirs ON theirs.conversation_id = mine.conversation_id AND theirs.user_id <> $1
+     WHERE mine.user_id = $1 AND NOT EXISTS (
+       SELECT 1 FROM blocks b WHERE (b.blocker_id = $1 AND b.blocked_id = theirs.user_id)
+          OR (b.blocker_id = theirs.user_id AND b.blocked_id = $1))`,
+    [user.id]
+  );
+  for (const contact of contacts.rows) {
+    io.to(`user:${contact.user_id}`).emit('presence:update', {
+      userId: Number(user.id), username: user.username, online
+    });
+  }
 }
 
 async function initializeDatabase() {
@@ -189,6 +233,32 @@ async function initializeDatabase() {
     ALTER TABLE messages ADD COLUMN IF NOT EXISTS lifespan_seconds INTEGER NOT NULL DEFAULT 30;
     CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages (conversation_id, id);
     CREATE INDEX IF NOT EXISTS idx_participants_user ON participants (user_id);
+
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended_at BIGINT;
+    CREATE TABLE IF NOT EXISTS blocks (
+      blocker_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      blocked_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at BIGINT NOT NULL,
+      PRIMARY KEY (blocker_id, blocked_id)
+    );
+    CREATE TABLE IF NOT EXISTS reports (
+      id BIGSERIAL PRIMARY KEY,
+      reporter_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+      reported_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+      reported_username TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      details TEXT NOT NULL DEFAULT '',
+      evidence JSONB NOT NULL DEFAULT '[]'::jsonb,
+      created_at BIGINT NOT NULL,
+      closed_at BIGINT
+    );
+    CREATE TABLE IF NOT EXISTS push_devices (
+      installation_id TEXT PRIMARY KEY,
+      user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      platform TEXT NOT NULL,
+      updated_at BIGINT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_push_devices_user ON push_devices (user_id);
   `);
 
   const missing = await pool.query(
@@ -270,12 +340,15 @@ app.post('/api/auth/login', async (req, res) => {
   const password = String(req.body?.password || '');
   try {
     const result = await pool.query(
-      `SELECT id, username, invite_code, password_hash
+      `SELECT id, username, invite_code, password_hash, suspended_at
        FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1`, [username]
     );
     const user = result.rows[0];
     if (!user || !(await bcrypt.compare(password, user.password_hash))) {
       return res.status(401).json({ error: 'Incorrect username or password.' });
+    }
+    if (user.suspended_at) {
+      return res.status(403).json({ error: 'This account has been suspended.' });
     }
     return res.json({ token: signToken(user), user: publicUser(user) });
   } catch (error) {
@@ -284,7 +357,143 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-app.get('/api/me', auth, (req, res) => res.json({ user: publicUser(req.user) }));
+// Each visit renews the 7-day session, so people who use the app stay signed in.
+app.get('/api/me', auth, (req, res) => res.json({ user: publicUser(req.user), token: signToken(req.user) }));
+
+app.post('/api/account/delete', auth, async (req, res) => {
+  const password = String(req.body?.password || '');
+  let client;
+  try {
+    client = await pool.connect();
+    const found = await client.query('SELECT password_hash FROM users WHERE id = $1', [req.user.id]);
+    if (!found.rowCount || !(await bcrypt.compare(password, found.rows[0].password_hash))) {
+      return res.status(403).json({ error: 'Incorrect password.' });
+    }
+    await client.query('BEGIN');
+    const contacts = await client.query(
+      `SELECT theirs.user_id, theirs.conversation_id FROM participants mine
+       JOIN participants theirs ON theirs.conversation_id = mine.conversation_id AND theirs.user_id <> $1
+       WHERE mine.user_id = $1`, [req.user.id]
+    );
+    await client.query(
+      'DELETE FROM conversations WHERE id IN (SELECT conversation_id FROM participants WHERE user_id = $1)',
+      [req.user.id]
+    );
+    await client.query('DELETE FROM users WHERE id = $1', [req.user.id]);
+    await client.query('COMMIT');
+    for (const row of contacts.rows) {
+      io.to(`user:${row.user_id}`).emit('conversation:removed', { conversationId: Number(row.conversation_id) });
+    }
+    io.in(`user:${req.user.id}`).disconnectSockets(true);
+    return res.json({ ok: true });
+  } catch (error) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    console.error('Delete account error:', error);
+    return res.status(500).json({ error: 'Could not delete your account. Please try again.' });
+  } finally {
+    if (client) client.release();
+  }
+});
+
+app.get('/api/blocks', auth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT u.id, u.username FROM blocks b JOIN users u ON u.id = b.blocked_id
+       WHERE b.blocker_id = $1 ORDER BY LOWER(u.username)`, [req.user.id]
+    );
+    return res.json({ blocked: result.rows.map(row => ({ id: Number(row.id), username: row.username })) });
+  } catch (error) {
+    console.error('Load blocks error:', error);
+    return res.status(500).json({ error: 'Could not load blocked people.' });
+  }
+});
+
+// Blocking works on a conversation the user is in, so it cannot be used to probe accounts.
+app.post('/api/blocks', auth, async (req, res) => {
+  const id = validConversationId(req.body?.conversationId);
+  try {
+    const other = id && await isParticipant(id, req.user.id) && await getOtherParticipant(id, req.user.id);
+    if (!other) return res.status(404).json({ error: 'Conversation not found.' });
+    await pool.query(
+      'INSERT INTO blocks (blocker_id, blocked_id, created_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+      [req.user.id, other.id, Date.now()]
+    );
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error('Block error:', error);
+    return res.status(500).json({ error: 'Could not block this person.' });
+  }
+});
+
+app.post('/api/blocks/remove', auth, async (req, res) => {
+  const userId = validConversationId(req.body?.userId);
+  try {
+    if (!userId) return res.status(404).json({ error: 'User not found.' });
+    await pool.query('DELETE FROM blocks WHERE blocker_id = $1 AND blocked_id = $2', [req.user.id, userId]);
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error('Unblock error:', error);
+    return res.status(500).json({ error: 'Could not unblock this person.' });
+  }
+});
+
+const reportReasons = new Set(['harassment', 'threats', 'sexual', 'child-safety', 'spam', 'other']);
+app.post('/api/reports', auth, async (req, res) => {
+  const id = validConversationId(req.body?.conversationId);
+  const reason = String(req.body?.reason || '');
+  const details = String(req.body?.details || '').trim().slice(0, 1000);
+  try {
+    if (!reportReasons.has(reason)) return res.status(400).json({ error: 'Choose a reason.' });
+    const other = id && await isParticipant(id, req.user.id) && await getOtherParticipant(id, req.user.id);
+    if (!other) return res.status(404).json({ error: 'Conversation not found.' });
+    // Messages disappear, so keep a copy of what the reported person sent that still exists.
+    const evidence = await pool.query(
+      `SELECT body, created_at FROM messages
+       WHERE conversation_id = $1 AND sender_id = $2 ORDER BY id DESC LIMIT 20`, [id, other.id]
+    );
+    const saved = await pool.query(
+      `INSERT INTO reports (reporter_id, reported_id, reported_username, reason, details, evidence, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+      [req.user.id, other.id, other.username, reason, details,
+        JSON.stringify(evidence.rows.map(row => ({ body: row.body, createdAt: Number(row.created_at) }))), Date.now()]
+    );
+    console.warn(`New report #${saved.rows[0].id} (${reason}). Review it with: npm run moderation -- list`);
+    return res.status(201).json({ ok: true });
+  } catch (error) {
+    console.error('Report error:', error);
+    return res.status(500).json({ error: 'Could not send your report. Please try again.' });
+  }
+});
+
+app.post('/api/devices', auth, async (req, res) => {
+  const installationId = String(req.body?.installationId || '');
+  const platform = String(req.body?.platform || '');
+  if (!/^[\w:.-]{10,512}$/.test(installationId) || !['android', 'ios'].includes(platform)) {
+    return res.status(400).json({ error: 'Invalid device.' });
+  }
+  try {
+    await pool.query(
+      `INSERT INTO push_devices (installation_id, user_id, platform, updated_at) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (installation_id) DO UPDATE SET user_id = $2, platform = $3, updated_at = $4`,
+      [installationId, req.user.id, platform, Date.now()]
+    );
+    return res.json({ ok: true, enabled: push.enabled });
+  } catch (error) {
+    console.error('Register device error:', error);
+    return res.status(500).json({ error: 'Could not turn on notifications.' });
+  }
+});
+
+app.post('/api/devices/remove', auth, async (req, res) => {
+  try {
+    await pool.query('DELETE FROM push_devices WHERE installation_id = $1 AND user_id = $2',
+      [String(req.body?.installationId || ''), req.user.id]);
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error('Remove device error:', error);
+    return res.status(500).json({ error: 'Could not turn off notifications.' });
+  }
+});
 
 app.get('/api/users/by-code/:code', auth, async (req, res) => {
   try {
@@ -330,7 +539,7 @@ app.post('/api/conversations', auth, async (req, res) => {
       ? await client.query('SELECT id, username, invite_code FROM users WHERE UPPER(invite_code) = $1 LIMIT 1', [inviteCode])
       : await client.query('SELECT id, username, invite_code FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1', [username]);
     const other = lookup.rows[0];
-    if (!other || Number(other.id) === Number(req.user.id)) {
+    if (!other || Number(other.id) === Number(req.user.id) || await isBlockedBetween(req.user.id, other.id, client)) {
       return res.status(404).json({ error: 'No account was found for that invitation ID.' });
     }
 
@@ -375,6 +584,7 @@ app.get('/api/conversations', auth, async (req, res) => {
       JOIN participants mine ON mine.conversation_id = c.id AND mine.user_id = $1
       JOIN participants theirs ON theirs.conversation_id = c.id AND theirs.user_id <> $1
       JOIN users u ON u.id = theirs.user_id
+      WHERE NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id = $1 AND b.blocked_id = u.id)
       ORDER BY COALESCE(
         (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1),
         c.created_at
@@ -385,6 +595,7 @@ app.get('/api/conversations', auth, async (req, res) => {
       createdAt: Number(row.created_at),
       user: { id: Number(row.other_id), username: row.other_username },
       lastMessage: row.last_body,
+      lastMessageSensitive: isSensitive(row.last_body),
       lastMessageAt: row.last_time == null ? null : Number(row.last_time),
       unreadCount: Number(row.unread_count)
     })) });
@@ -411,6 +622,7 @@ app.get('/api/conversations/:id/messages', auth, async (req, res) => {
       conversationId: Number(row.conversationId),
       senderId: Number(row.senderId),
       body: row.body,
+      sensitive: isSensitive(row.body),
       createdAt: Number(row.createdAt),
       lifespanSeconds: Number(row.lifespanSeconds || 30),
       expiresAt: row.readAt == null ? null : Number(row.readAt) + Number(row.lifespanSeconds || 30) * 1000
@@ -511,7 +723,7 @@ io.use(async (socket, next) => {
     if (!token) return next(new Error('Unauthorized'));
     const payload = jwt.verify(token, JWT_SECRET);
     const result = await pool.query(
-      'SELECT id, username, invite_code FROM users WHERE id = $1', [Number(payload.sub)]
+      'SELECT id, username, invite_code FROM users WHERE id = $1 AND suspended_at IS NULL', [Number(payload.sub)]
     );
     if (!result.rowCount) return next(new Error('Unauthorized'));
     socket.user = result.rows[0];
@@ -525,7 +737,7 @@ io.on('connection', socket => {
   const user = socket.user;
   const room = `user:${user.id}`;
   socket.join(room);
-  io.emit('presence:update', { userId: Number(user.id), username: user.username, online: true });
+  broadcastPresence(user, true).catch(error => console.error('Presence error:', error));
 
   socket.on('message:send', async (payload, ack = () => {}) => {
     try {
@@ -534,6 +746,10 @@ io.on('connection', socket => {
       const allowedLifespans = new Set([5, 10, 15, 30, 45, 60]);
       const lifespanSeconds = Number(payload && payload.lifespanSeconds);
       if (!conversationId || !body || body.length > 2000 || !allowedLifespans.has(lifespanSeconds) || !(await isParticipant(conversationId, user.id))) {
+        return ack({ ok: false, error: 'Message could not be sent.' });
+      }
+      const recipient = await getOtherParticipant(conversationId, user.id);
+      if (!recipient || !(await isActiveUser(user.id)) || await isBlockedBetween(user.id, recipient.id)) {
         return ack({ ok: false, error: 'Message could not be sent.' });
       }
       const inserted = await pool.query(
@@ -548,13 +764,14 @@ io.on('connection', socket => {
         conversationId: Number(row.conversation_id),
         senderId: Number(row.sender_id),
         body: row.body,
+        sensitive: isSensitive(row.body),
         createdAt: Number(row.created_at),
         lifespanSeconds: Number(row.lifespan_seconds || 30),
         expiresAt: null
       };
-      const recipient = await getOtherParticipant(conversationId, user.id);
       io.to(room).emit('message:new', message);
-      if (recipient) io.to(`user:${recipient.id}`).emit('message:new', message);
+      io.to(`user:${recipient.id}`).emit('message:new', message);
+      push.notifyNewMessage(recipient.id, conversationId);
       return ack({ ok: true, message });
     } catch (error) {
       console.error('Send message error:', error);
@@ -565,7 +782,7 @@ io.on('connection', socket => {
   socket.on('disconnect', async () => {
     const sockets = await io.in(room).fetchSockets().catch(() => []);
     if (sockets.length === 0) {
-      io.emit('presence:update', { userId: Number(user.id), username: user.username, online: false });
+      await broadcastPresence(user, false).catch(error => console.error('Presence error:', error));
     }
   });
 });
@@ -589,6 +806,7 @@ async function start() {
   server.listen(PORT, () => {
     console.log(`Afterdark API listening on port ${PORT}`);
     console.log('Allowed frontend origins:', configuredOrigins);
+    console.log('Phone notifications:', push.enabled ? 'on' : 'off (FIREBASE_SERVICE_ACCOUNT is not set)');
   });
 }
 start().catch(error => {
