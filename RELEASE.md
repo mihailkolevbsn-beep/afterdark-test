@@ -10,11 +10,13 @@ Do the steps in this order. The apps can't sign in until step 1 is live.
 2. Wait until Render has redeployed `afterdark-test`. New database tables are added automatically and existing accounts are kept.
 3. Check that <https://mihailkolevbsn-beep.github.io/afterdark-test/> still works.
 
-## 2. Fill in your details
+## 2. Check your details
 
-Replace `[YOUR NAME OR COMPANY]` and `[SUPPORT EMAIL]` in `privacy.html`, `terms.html`, `support.html` and `delete-account.html`. Store builds stop until this is done.
+Read `privacy.html`, `terms.html`, `support.html` and `delete-account.html`. They are a starting point, not legal advice. They say that:
 
-Read the texts too. They are a starting point, not legal advice. They promise that reports are reviewed within 24 hours and set the minimum age at 16.
+- Afterdark is run by an independent developer, reachable at support.afterdark.app@gmail.com. EU privacy law generally expects the operator to be named, so get advice on this before a public launch.
+- Users must be at least 18.
+- Reports are reviewed within 48 hours. Apple has told developers of similar apps to act within 24 hours, so aim for that.
 
 **App ID:** `com.mk.afterdark` can't be changed after the first store upload. To use another one, change it now in `mobile/capacitor.config.json`, `mobile/android/app/build.gradle` (twice), the folder and first line of `MainActivity.java`, `mobile/ios/App/App.xcodeproj/project.pbxproj` (twice), `desktop/electron-builder.cjs` and `desktop/main.js`.
 
@@ -97,6 +99,7 @@ Icons for the listing are in `store/`.
 - **Data collected:** username (user ID), messages, reports, and an installation ID for notifications. All are linked to the user. None are used for tracking or ads.
 - **User-generated content:** yes, with a language filter, reporting, blocking and suspension.
 - **For the reviewers:** give them two test accounts that already have a conversation, and explain that people connect only by sharing an invitation ID. Apple is strict about anonymous and random chat, and Afterdark is neither open nor random.
+- **Age:** choose 18 and over as the target audience and the matching age rating. The app asks people to confirm their age but doesn't verify it.
 - **Encryption:** the app only uses standard HTTPS.
 
 Render's free server sleeps when unused and can take about a minute to wake up. A reviewer may take that for a broken app, so use a paid plan before you submit.
